@@ -179,7 +179,14 @@ class SheetChordRecognizer {
 
         for (block in result.textBlocks) {
             for (line in block.lines) {
-                val elements = line.elements
+                // Rejoin symbols the scanner split at a printed gap (`D sus4` -> `Dsus4`)
+                // before anything is judged, so the suffix converts with its root.
+                val elements = SheetTextFilter.joinSplitSymbols(
+                    line.elements.mapNotNull { element ->
+                        val box = element.boundingBox ?: return@mapNotNull null
+                        SheetTextFilter.TextBox(element.text, box.left, box.top, box.right, box.bottom)
+                    },
+                )
                 if (elements.isEmpty()) continue
 
                 val words = elements.map { it.text }
@@ -187,9 +194,8 @@ class SheetChordRecognizer {
                 val rejectedAsLyric = SheetTextFilter.lyricRejections(words)
                 val lineIsLyric = SheetTextFilter.looksLikeLyrics(words)
 
-                elements.forEachIndexed { position, element ->
-                    val box = element.boundingBox ?: return@forEachIndexed
-                    val text = SheetTextFilter.clean(element.text)
+                elements.forEachIndexed { position, box ->
+                    val text = SheetTextFilter.clean(box.text)
                     if (text.isEmpty()) return@forEachIndexed
 
                     val isChord = position in taken

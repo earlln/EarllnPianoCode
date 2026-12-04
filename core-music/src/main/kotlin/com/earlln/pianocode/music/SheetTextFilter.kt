@@ -128,6 +128,87 @@ object SheetTextFilter {
         }.toSet()
     }
 
+    /** One recognised word and the box it sits in, in whatever pixel space the caller uses. */
+    data class TextBox(
+        val text: String,
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+    ) {
+        val height: Int get() = bottom - top
+    }
+
+    /**
+     * True when [text] is the tail of a chord symbol standing on its own: `sus4`, `m7`, `m`,
+     * `maj7`, `7`, `(add2)`, `/D`.
+     *
+     * A sheet that sets a gap between the root and the rest — `D sus4`, `E m`, `B m7` — is
+     * read by the scanner as two words. The root alone parses and is converted; the tail
+     * does not start on a note letter, so nothing ever looks at it and it stays as printed.
+     * The page then says `C#sus4` with the `sus4` belonging to the old `D`, or `D#` sitting
+     * in front of a `m` that was meant to go with it. Anything starting on a note letter or
+     * an accidental is left alone: that is the next chord, not the end of this one.
+     */
+    fun isSplitSuffix(text: String): Boolean {
+        val cleaned = clean(text)
+        if (cleaned.isEmpty() || cleaned.length > MAX_SYMBOL_LENGTH) return false
+        val first = cleaned.first()
+        if (first in 'A'..'G' || first in "#b♯♭") return false
+        if (cleaned.any { it.isHangul() }) return false
+        return ChordParser.parse("C$cleaned") != null
+    }
+
+    /**
+     * Puts back together the chord symbols a scanner split at a printed gap.
+     *
+     * A word is joined onto the chord before it only when it is a bare suffix (see
+     * [isSplitSuffix]), sits on the same line, starts within about a character's width of
+     * where the chord ends, and the two together still read as one chord. The joined box
+     * covers both pieces, so the whole of the old symbol is painted over and the converted
+     * one is written in its place.
+     */
+    fun joinSplitSymbols(boxes: List<TextBox>): List<TextBox> {
+        val out = mutableListOf<TextBox>()
+        for (box in boxes) {
+            val previous = out.lastOrNull()
+            if (previous != null && belongsTo(previous, box)) {
+                out[out.lastIndex] = TextBox(
+                    text = clean(previous.text) + clean(box.text),
+                    left = minOf(previous.left, box.left),
+                    top = minOf(previous.top, box.top),
+                    right = maxOf(previous.right, box.right),
+                    bottom = maxOf(previous.bottom, box.bottom),
+                )
+            } else {
+                out += box
+            }
+        }
+        return out
+    }
+
+    private fun belongsTo(chord: TextBox, tail: TextBox): Boolean {
+        if (!isSplitSuffix(tail.text)) return false
+        val head = clean(chord.text)
+        if (ChordParser.parse(head, requireUppercaseRoot = true) == null) return false
+        if (ChordParser.parse(head + clean(tail.text), requireUppercaseRoot = true) == null) return false
+
+        // Same line: the two boxes have to share some height.
+        if (maxOf(chord.top, tail.top) >= minOf(chord.bottom, tail.bottom)) return false
+
+        // Close enough to be one symbol: no further than a character's width or so, and not
+        // running back over the chord either.
+        val height = maxOf(chord.height, tail.height, 1)
+        val gap = tail.left - chord.right
+        return gap >= -height * MAX_OVERLAP_RATIO && gap <= height * MAX_GAP_RATIO
+    }
+
+    /** How wide a gap between root and suffix still counts as one symbol, in text heights. */
+    private const val MAX_GAP_RATIO = 1.1f
+
+    /** How far a suffix's box may run back over its root's and still be read as following it. */
+    private const val MAX_OVERLAP_RATIO = 0.3f
+
     /** Hangul syllables and jamo — the alphabet the lyrics on these sheets are set in. */
     private fun Char.isHangul(): Boolean =
         this in '\uAC00'..'\uD7A3' || this in '\u1100'..'\u11FF' || this in '\u3130'..'\u318F'
