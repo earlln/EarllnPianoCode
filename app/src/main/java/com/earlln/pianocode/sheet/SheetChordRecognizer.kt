@@ -95,7 +95,9 @@ class SheetChordRecognizer {
                 confidence = candidate.confidence,
             )
         }
-        val missed = merged.filter { it.chord == null }.map {
+        // Labels (tuning, TAB clef) are not chords that stayed behind, so they are not
+        // reported as skipped either.
+        val missed = merged.filter { it.chord == null && !it.label }.map {
             MissedCandidate(it.text, it.bounds)
         }
 
@@ -113,6 +115,8 @@ class SheetChordRecognizer {
         val confidence: Float,
         /** This sighting saw the box standing alone among lyrics. */
         val lyricReject: Boolean = false,
+        /** This sighting saw the box as a label — a tuning note or a TAB clef letter. */
+        val label: Boolean = false,
     )
 
     /** Enlarges a tile towards the size the recogniser reads small print most reliably at. */
@@ -177,45 +181,57 @@ class SheetChordRecognizer {
                 .addOnFailureListener { continuation.resumeWithException(it) }
         }
 
-        for (block in result.textBlocks) {
-            for (line in block.lines) {
-                val elements = line.elements
-                if (elements.isEmpty()) continue
+        // Rejoin symbols the scanner split at a printed gap (`D sus4` -> `Dsus4`) before
+        // anything is judged, so the suffix converts with its root.
+        val lines = result.textBlocks.flatMap { it.lines }.map { line ->
+            SheetTextFilter.joinSplitSymbols(
+                line.elements.mapNotNull { element ->
+                    val box = element.boundingBox ?: return@mapNotNull null
+                    SheetTextFilter.TextBox(element.text, box.left, box.top, box.right, box.bottom)
+                },
+            )
+        }.filter { it.isNotEmpty() }
 
-                val words = elements.map { it.text }
-                val taken = SheetTextFilter.chordIndices(words).toSet()
-                val rejectedAsLyric = SheetTextFilter.lyricRejections(words)
-                val lineIsLyric = SheetTextFilter.looksLikeLyrics(words)
+        // A TAB clef stacks its letters across lines, so it is found over the whole pass.
+        val everyBox = lines.flatten()
+        val tabClef = SheetTextFilter.tabClefIndices(everyBox).map { everyBox[it] }.toSet()
 
-                elements.forEachIndexed { position, element ->
-                    val box = element.boundingBox ?: return@forEachIndexed
-                    val text = SheetTextFilter.clean(element.text)
-                    if (text.isEmpty()) return@forEachIndexed
+        for (elements in lines) {
+            val words = elements.map { it.text }
+            val labels = SheetTextFilter.labelIndices(words)
+            val taken = SheetTextFilter.chordIndices(words).toSet()
+            val rejectedAsLyric = SheetTextFilter.lyricRejections(words)
+            val lineIsLyric = SheetTextFilter.looksLikeLyrics(words)
 
-                    val isChord = position in taken
-                    if (!isChord && !SheetTextFilter.looksLikeAChord(text)) return@forEachIndexed
+            elements.forEachIndexed { position, box ->
+                val text = SheetTextFilter.clean(box.text)
+                if (text.isEmpty()) return@forEachIndexed
 
-                    into += Candidate(
+                val isLabel = position in labels || box in tabClef
+                val isChord = position in taken && !isLabel
+                if (!isChord && !SheetTextFilter.looksLikeAChord(text)) return@forEachIndexed
+
+                into += Candidate(
+                    text = text,
+                    bounds = Rect(
+                        (box.left / scale).toInt() + offset.left,
+                        (box.top / scale).toInt() + offset.top,
+                        (box.right / scale).toInt() + offset.left,
+                        (box.bottom / scale).toInt() + offset.top,
+                    ),
+                    chord = if (isChord) {
+                        ChordParser.parse(text, requireUppercaseRoot = true)
+                    } else {
+                        null
+                    },
+                    confidence = SheetTextFilter.confidenceOf(
                         text = text,
-                        bounds = Rect(
-                            (box.left / scale).toInt() + offset.left,
-                            (box.top / scale).toInt() + offset.top,
-                            (box.right / scale).toInt() + offset.left,
-                            (box.bottom / scale).toInt() + offset.top,
-                        ),
-                        chord = if (isChord) {
-                            ChordParser.parse(text, requireUppercaseRoot = true)
-                        } else {
-                            null
-                        },
-                        confidence = SheetTextFilter.confidenceOf(
-                            text = text,
-                            lineIsLyric = lineIsLyric,
-                            hasChordNeighbour = SheetTextFilter.runSupportsShortSymbol(words, position),
-                        ),
-                        lyricReject = position in rejectedAsLyric,
-                    )
-                }
+                        lineIsLyric = lineIsLyric,
+                        hasChordNeighbour = SheetTextFilter.runSupportsShortSymbol(words, position),
+                    ),
+                    lyricReject = position in rejectedAsLyric,
+                    label = isLabel,
+                )
             }
         }
     }
@@ -239,10 +255,13 @@ class SheetChordRecognizer {
             // One pass seeing the box surrounded by lyrics outweighs another accepting it:
             // the pass that saw the Korean had more of the page to judge by.
             val rejected = candidate.lyricReject || kept[clash].lyricReject
-            kept[clash] = if (rejected) {
-                winner.copy(chord = null, lyricReject = true)
-            } else {
-                winner
+            // Likewise a pass that saw the label for what it is (the `=` before it, the T
+            // above it) outweighs one that only saw a lone note name.
+            val label = candidate.label || kept[clash].label
+            kept[clash] = when {
+                label -> winner.copy(chord = null, label = true)
+                rejected -> winner.copy(chord = null, lyricReject = true)
+                else -> winner
             }
         }
         return kept
