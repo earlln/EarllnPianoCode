@@ -174,7 +174,7 @@ object SheetTextFilter {
             val previous = out.lastOrNull()
             if (previous != null && belongsTo(previous, box)) {
                 out[out.lastIndex] = TextBox(
-                    text = clean(previous.text) + clean(box.text),
+                    text = previous.text.trimEnd().trimEnd { it in TRIM_CHARS } + clean(box.text),
                     left = minOf(previous.left, box.left),
                     top = minOf(previous.top, box.top),
                     right = maxOf(previous.right, box.right),
@@ -202,6 +202,57 @@ object SheetTextFilter {
         val gap = tail.left - chord.right
         return gap >= -height * MAX_OVERLAP_RATIO && gap <= height * MAX_GAP_RATIO
     }
+
+    /**
+     * Words on a line that name a note for something other than harmony.
+     *
+     * A guitar sheet opens with its tuning — `① = Eb  ④ = Db` — and a note name standing
+     * right after `=` is that kind of label: the instrument is tuned that way whatever key
+     * the song is played in, so moving it to `D` and `C` makes the legend wrong without
+     * moving any chord. Such words are neither converted nor reported as skipped.
+     */
+    fun labelIndices(words: List<String>): Set<Int> =
+        words.indices.filter { index ->
+            val raw = words[index].trim()
+            val previous = words.getOrNull(index - 1)?.trim().orEmpty()
+            raw.startsWith('=') || previous.endsWith('=')
+        }.toSet()
+
+    /**
+     * The `A` and `B` of a tablature clef: the letters T, A and B printed one above the other
+     * at the start of every TAB staff.
+     *
+     * Read line by line, each letter is a line of its own, and `A` and `B` alone parse as
+     * chords. What gives them away is the stack: an `A` with a `T` just above it or a `B`
+     * just below, or a `B` with an `A` just above. Systems on a page sit far further apart
+     * than one letter height, so a real `A` chord never has that company.
+     */
+    fun tabClefIndices(boxes: List<TextBox>): Set<Int> {
+        val letters = boxes.map { clean(it.text) }
+        fun stacked(upper: Int, lower: Int): Boolean {
+            val a = boxes[upper]
+            val b = boxes[lower]
+            val height = maxOf(a.height, b.height, 1)
+            val sharesColumn = maxOf(a.left, b.left) < minOf(a.right, b.right)
+            val gap = b.top - a.bottom
+            return sharesColumn && gap >= -height * MAX_OVERLAP_RATIO && gap <= height * MAX_TAB_GAP_RATIO
+        }
+        fun hasAbove(index: Int, letter: String) =
+            boxes.indices.any { it != index && letters[it] == letter && stacked(it, index) }
+        fun hasBelow(index: Int, letter: String) =
+            boxes.indices.any { it != index && letters[it] == letter && stacked(index, it) }
+
+        return boxes.indices.filter { index ->
+            when (letters[index]) {
+                "A" -> hasAbove(index, "T") || hasBelow(index, "B")
+                "B" -> hasAbove(index, "A")
+                else -> false
+            }
+        }.toSet()
+    }
+
+    /** How far apart, in letter heights, the letters of a TAB clef may sit. */
+    private const val MAX_TAB_GAP_RATIO = 1.5f
 
     /** How wide a gap between root and suffix still counts as one symbol, in text heights. */
     private const val MAX_GAP_RATIO = 1.1f
