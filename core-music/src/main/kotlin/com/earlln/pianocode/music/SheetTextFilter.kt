@@ -215,7 +215,7 @@ object SheetTextFilter {
         words.indices.filter { index ->
             val raw = words[index].trim()
             val previous = words.getOrNull(index - 1)?.trim().orEmpty()
-            raw.startsWith('=') || previous.endsWith('=')
+            clean(raw).isNotEmpty() && (raw.startsWith('=') || previous.endsWith('='))
         }.toSet()
 
     /**

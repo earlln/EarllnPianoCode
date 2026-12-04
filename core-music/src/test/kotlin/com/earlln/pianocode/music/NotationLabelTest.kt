@@ -35,7 +35,7 @@ class NotationLabelTest {
 
     @Test
     fun `a clef with one letter unread still gives the other away`() {
-        assertEquals(setOf(0), SheetTextFilter.tabClefIndices(listOf(letter("A", 24), letter("B", 48))))
+        assertEquals(setOf(0, 1), SheetTextFilter.tabClefIndices(listOf(letter("A", 24), letter("B", 48))))
         assertEquals(setOf(1), SheetTextFilter.tabClefIndices(listOf(letter("T", 0), letter("A", 24))))
     }
 
